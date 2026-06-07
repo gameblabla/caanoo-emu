@@ -1,0 +1,57 @@
+# Legacy/native SDL 1.2 EGLport build.  This is deliberately separate from the
+# root Makefile; caanoo-layer itself uses sdl12-compat + SDL2 + gles1vk.
+CC ?= cc
+AR ?= ar
+RANLIB ?= ranlib
+SDL_CONFIG ?= sdl-config
+BUILD ?= build-sdl12
+# Do not inherit Docker/container PLATFORM=linux/amd64.  Honour PLATFORM only
+# when it is explicitly supplied on the make command line; otherwise use x11.
+ifeq ($(origin PLATFORM),command line)
+  EGLPORT_PLATFORM := $(PLATFORM)
+else
+  EGLPORT_PLATFORM ?= x11
+endif
+GLES ?= gles1
+EGLPORT_INCLUDE ?= ../gles1vk/include
+
+CPPFLAGS += -I. -I$(EGLPORT_INCLUDE) $(shell $(SDL_CONFIG) --cflags 2>/dev/null)
+CFLAGS += -O2 -g -std=c11 -fPIC -Wall -Wextra
+
+ifeq ($(EGLPORT_PLATFORM),x11)
+  CPPFLAGS += -DEGLPORT_USE_SDL_X11
+else ifeq ($(EGLPORT_PLATFORM),gcw0)
+  CPPFLAGS += -DEGLPORT_PLATFORM_GCW0 -DGCW0
+else ifeq ($(EGLPORT_PLATFORM),caanoo)
+  CPPFLAGS += -DEGLPORT_PLATFORM_CAANOO -DCAANOO
+else ifeq ($(EGLPORT_PLATFORM),wiz)
+  CPPFLAGS += -DEGLPORT_PLATFORM_WIZ -DWIZ
+else
+  $(error PLATFORM must be x11, gcw0, caanoo, or wiz)
+endif
+
+ifeq ($(GLES),gles2)
+  CPPFLAGS += -DEGLPORT_GLES2
+else ifneq ($(GLES),gles1)
+  $(error GLES must be gles1 or gles2)
+endif
+
+.PHONY: all clean print-config
+all: $(BUILD)/libeglport_sdl12.a
+
+$(BUILD)/eglport.o: eglport.c eglport.h
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/libeglport_sdl12.a: $(BUILD)/eglport.o
+	$(AR) rcs $@ $^
+	$(RANLIB) $@
+
+print-config:
+	@echo PLATFORM=$(EGLPORT_PLATFORM)
+	@echo GLES=$(GLES)
+	@echo SDL_CONFIG=$(SDL_CONFIG)
+	@echo CPPFLAGS=$(CPPFLAGS)
+
+clean:
+	rm -rf $(BUILD)

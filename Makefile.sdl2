@@ -1,0 +1,244 @@
+# SDL2/sdl12-compat Makefile for caanoo-layer.  No CMake is used.
+#
+# Default host stack:
+#   - caanoo-layer executable
+#   - sdl12-compat shim built against SDL2 headers, loaded as libSDL-1.2.so.0
+#   - gles1vk EGL/GLESv1 libraries for the SDL2/EGL GLES path
+#
+# The root build intentionally does not build native SDL 1.2 and no longer
+# builds a vendored SDL2.  At runtime, provide system SDL2 (plus the usual host
+# platform libraries it uses).  The separate legacy SDL 1.2 EGL helper is built
+# through Makefile.sdl12 only.
+#
+# Useful knobs:
+#   make -f Makefile.sdl2         build third-party shims and caanoo-layer
+#   make -f Makefile.sdl2 run GPE=/path/game.gpe run with simplified SDL2/gles1vk defaults
+#   make JIT_BACKEND=none         interpreter-only build
+#   make BUILD_THIRD_PARTY=0      skip third-party shim builds
+#   make clean / distclean
+
+CC ?= cc
+CXX ?= c++
+AR ?= ar
+RANLIB ?= ranlib
+BUILD_DIR ?= build
+OBJ_DIR := $(BUILD_DIR)/obj
+BIN := $(BUILD_DIR)/caanoo-layer
+BUILD_TYPE ?= RelWithDebInfo
+JIT_BACKEND ?= auto
+BUILD_THIRD_PARTY ?= 1
+BUILD_QT ?= 0
+QT_QMAKE ?= qmake6
+NETWORK ?= offline
+NPROC ?= $(shell command -v nproc >/dev/null 2>&1 && nproc || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+HOST_ARCH := $(shell uname -m 2>/dev/null || echo unknown)
+
+ifeq ($(JIT_BACKEND),auto)
+  ifeq ($(HOST_ARCH),x86_64)
+    JIT_SELECTED := x86_64
+  else ifeq ($(HOST_ARCH),amd64)
+    JIT_SELECTED := x86_64
+  else ifneq (,$(filter i386 i486 i586 i686 x86,$(HOST_ARCH)))
+    JIT_SELECTED := x86
+  else ifneq (,$(filter aarch64 arm64,$(HOST_ARCH)))
+    JIT_SELECTED := aarch64
+  else ifneq (,$(filter arm armv6 armv7 armv7l,$(HOST_ARCH)))
+    JIT_SELECTED := arm
+  else
+    JIT_SELECTED := none
+  endif
+else
+  JIT_SELECTED := $(JIT_BACKEND)
+endif
+
+THIRD_PREFIX := $(abspath third_party/build)
+SDL2_HEADERS_DIR ?= third_party/SDL2/include
+SDL12_DIR := third_party/sdl12-compat
+GLES1VK_DIR := third_party/gles1vk
+SDL12_LIB := $(THIRD_PREFIX)/lib/libSDL-1.2.so.0
+GLES1VK_GLES_LIB := $(THIRD_PREFIX)/lib/libGLESv1_CM.so.1
+GLES1VK_EGL_LIB := $(THIRD_PREFIX)/lib/libEGL.so.1
+GLES1VK_STAMP := $(THIRD_PREFIX)/.gles1vk-built
+GLES1VK_INPUTS := \
+  $(GLES1VK_DIR)/Makefile \
+  $(wildcard $(GLES1VK_DIR)/src/*.c) \
+  $(wildcard $(GLES1VK_DIR)/src/*.h) \
+  $(wildcard $(GLES1VK_DIR)/include/EGL/*.h) \
+  $(wildcard $(GLES1VK_DIR)/include/GLES/*.h)
+
+COMMON_DEFS := -D_GNU_SOURCE -DCAANOO_HAVE_SDL2_HEADERS=1 -DCAANOO_LAYER_COMPAT_BUILD_ID=propis-story-stdio-v9
+COMMON_INCS := -Isrc/layer -Isrc/firebird -I$(SDL2_HEADERS_DIR)
+WARN := -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
+OPT_RelWithDebInfo := -O2 -g
+OPT_Debug := -O0 -g3
+OPT_Release := -O3 -DNDEBUG
+OPT := $(or $(OPT_$(BUILD_TYPE)),-O2 -g)
+
+# EXTRA_DEFS lets a build add defines without editing this file, e.g.
+#   make -f Makefile.sdl2 BUILD_THIRD_PARTY=0 EXTRA_DEFS=-DCAANOO_INPUT_DEBUG build/caanoo-layer
+EXTRA_DEFS ?=
+CPPFLAGS += $(COMMON_DEFS) $(EXTRA_DEFS) $(COMMON_INCS)
+CFLAGS += $(OPT) -std=gnu11 -fPIC $(WARN)
+CXXFLAGS += $(OPT) -std=c++17 -fPIC $(WARN)
+ASFLAGS += $(OPT) -fPIC
+LDFLAGS +=
+LDLIBS += -ldl -lm -pthread -lpng
+
+LAYER_CPP := \
+  src/layer/main.cpp \
+  src/layer/memory.cpp \
+  src/layer/elf_loader.cpp \
+  src/layer/runtime.cpp \
+  src/layer/hostcalls.cpp \
+  src/layer/gles_backend.cpp \
+  src/layer/movie_decoder.cpp \
+  src/layer/cxx_abi.cpp \
+  src/layer/aeabi.cpp \
+  src/layer/firebird_compat.cpp \
+  src/firebird/arm_interpreter.cpp
+
+LAYER_C := src/firebird/os/os-linux.c
+LAYER_ASM :=
+
+ifeq ($(JIT_SELECTED),x86_64)
+  LAYER_C += src/firebird/translate_x86_64.c
+  LAYER_ASM += src/firebird/asmcode_x86_64.S
+else ifeq ($(JIT_SELECTED),x86)
+  LAYER_C += src/firebird/translate_x86.c
+  LAYER_ASM += src/firebird/asmcode_x86.S
+else ifeq ($(JIT_SELECTED),aarch64)
+  LAYER_CPP += src/firebird/translate_aarch64.cpp
+  LAYER_ASM += src/firebird/asmcode_aarch64.S
+else ifeq ($(JIT_SELECTED),arm)
+  LAYER_CPP += src/firebird/translate_arm.cpp
+  LAYER_ASM += src/firebird/asmcode_arm.S
+  ASFLAGS += -marm
+else ifeq ($(JIT_SELECTED),none)
+else
+  $(error Unsupported JIT_BACKEND=$(JIT_BACKEND); use auto, none, x86_64, x86, aarch64, or arm)
+endif
+
+ifneq ($(JIT_SELECTED),none)
+  CPPFLAGS += -DCAANOO_FIREBIRD_JIT=1 -DCAANOO_FIREBIRD_JIT_BACKEND=\"$(JIT_SELECTED)\"
+endif
+
+OBJS := \
+  $(patsubst %.cpp,$(OBJ_DIR)/%.cpp.o,$(LAYER_CPP)) \
+  $(patsubst %.c,$(OBJ_DIR)/%.c.o,$(LAYER_C)) \
+  $(patsubst %.S,$(OBJ_DIR)/%.S.o,$(LAYER_ASM))
+
+ifeq ($(BUILD_THIRD_PARTY),1)
+  THIRD_TARGET := thirdparty
+else
+  THIRD_TARGET :=
+endif
+
+ifeq ($(BUILD_QT),1)
+  QT_TARGET := qt6
+else
+  QT_TARGET :=
+endif
+
+.PHONY: all thirdparty clean distclean run help print-config gles1vk sdl12-compat qt6 qt-clean
+
+all: $(THIRD_TARGET) $(BIN) $(QT_TARGET)
+
+thirdparty: sdl12-compat gles1vk
+
+sdl12-compat: $(SDL12_LIB)
+gles1vk: $(GLES1VK_STAMP)
+
+$(SDL12_LIB): $(SDL12_DIR)/src/SDL12_compat.c
+	$(MAKE) -C $(SDL12_DIR)/src -f Makefile.linux \
+		CC="$(CC)" \
+		INCLUDES="-I../include -I$(abspath $(SDL2_HEADERS_DIR))" \
+		CPPFLAGS="-D_GNU_SOURCE -DNDEBUG -D_THREAD_SAFE -D_REENTRANT -DSDL_DISABLE_IMMINTRIN_H" \
+		LDFLAGS="-shared -Wl,-soname,libSDL-1.2.so.0 -Wl,--no-undefined" \
+		LDLIBS="-ldl"
+	mkdir -p $(THIRD_PREFIX)/lib
+	cp -a $(SDL12_DIR)/src/libSDL-1.2.so* $(THIRD_PREFIX)/lib/
+	cp -a $(SDL12_DIR)/src/libSDL.so $(THIRD_PREFIX)/lib/ 2>/dev/null || true
+
+$(GLES1VK_STAMP): $(GLES1VK_INPUTS)
+	$(MAKE) -C $(GLES1VK_DIR) BUILD=$(abspath $(GLES1VK_DIR)/build) -j$(NPROC)
+	mkdir -p $(THIRD_PREFIX)/lib $(THIRD_PREFIX)/include
+	cp -a $(GLES1VK_DIR)/build/libGLESv1_CM.so* $(THIRD_PREFIX)/lib/
+	cp -a $(GLES1VK_DIR)/build/libEGL.so* $(THIRD_PREFIX)/lib/
+	cp -a $(GLES1VK_DIR)/include/GLES $(THIRD_PREFIX)/include/ 2>/dev/null || true
+	cp -a $(GLES1VK_DIR)/include/EGL $(THIRD_PREFIX)/include/ 2>/dev/null || true
+	touch $@
+
+$(GLES1VK_GLES_LIB) $(GLES1VK_EGL_LIB): $(GLES1VK_STAMP)
+
+qt6: $(THIRD_TARGET) $(BIN)
+	@if ! command -v $(QT_QMAKE) >/dev/null 2>&1; then echo "Qt6 qmake not found. Install Qt6 development tools or set QT_QMAKE=/path/to/qmake6."; exit 2; fi
+	$(QT_QMAKE) CaanooLayerQt.pro -o Makefile.qt
+	$(MAKE) -f Makefile.qt
+
+qt-clean:
+	@if [ -f Makefile.qt ]; then $(MAKE) -f Makefile.qt clean || true; fi
+	rm -rf $(BUILD_DIR)/obj/qt $(BUILD_DIR)/moc/qt $(BUILD_DIR)/rcc/qt $(BUILD_DIR)/ui/qt $(BUILD_DIR)/caanoo-layer-qt $(BUILD_DIR)/Makefile.qt Makefile.qt .qmake.stash
+
+$(BIN): $(OBJS)
+	mkdir -p $(@D)
+	$(CXX) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
+
+# Emit and consume per-object header dependency files so that editing a header
+# (e.g. a field added to RuntimeOptions in runtime.h) recompiles every object
+# that includes it.  Without this, an incremental build mixes old and new struct
+# layouts across translation units, which corrupts reads and crashes at runtime.
+DEPFLAGS := -MMD -MP
+
+$(OBJ_DIR)/%.cpp.o: %.cpp
+	mkdir -p $(@D)
+	$(CXX) $(DEPFLAGS) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/%.c.o: %.c
+	mkdir -p $(@D)
+	$(CC) $(DEPFLAGS) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/%.S.o: %.S
+	mkdir -p $(@D)
+	$(CC) $(DEPFLAGS) $(CPPFLAGS) $(ASFLAGS) -c $< -o $@
+
+-include $(OBJS:.o=.d)
+
+run: all
+	@if [ -z "$(GPE)" ] && [ -z "$(GAME)" ]; then echo 'usage: make run GPE=/path/to/game.gpe [NETWORK=off|host]'; exit 2; fi
+	LD_LIBRARY_PATH="$(THIRD_PREFIX)/lib:$${LD_LIBRARY_PATH}" \
+	$(BIN) --jit --network "$(NETWORK)" "$${GPE:-$(GAME)/rhythmosplay_1.1.12.101026-caanoo.gpe}"
+
+print-config:
+	@echo CC=$(CC)
+	@echo CXX=$(CXX)
+	@echo HOST_ARCH=$(HOST_ARCH)
+	@echo JIT_SELECTED=$(JIT_SELECTED)
+	@echo BUILD_THIRD_PARTY=$(BUILD_THIRD_PARTY)
+	@echo THIRD_PREFIX=$(THIRD_PREFIX)
+	@echo SDL2_HEADERS_DIR=$(SDL2_HEADERS_DIR)
+	@echo SDL12_LIB=$(SDL12_LIB)
+	@echo GLES1VK_GLES_LIB=$(GLES1VK_GLES_LIB)
+	@echo GLES1VK_EGL_LIB=$(GLES1VK_EGL_LIB)
+
+clean:
+	rm -rf $(BUILD_DIR) third_party/build third_party/eglport/build-sdl12 .qmake.stash
+	@if [ -d $(SDL12_DIR)/src ]; then $(MAKE) -C $(SDL12_DIR)/src -f Makefile.linux clean || true; fi
+	@if [ -d $(GLES1VK_DIR) ]; then $(MAKE) -C $(GLES1VK_DIR) clean || true; fi
+
+# distclean keeps the uploaded source trees, but removes build outputs.
+distclean: clean
+	rm -rf third_party/build third_party/eglport/build-sdl12
+
+help:
+	@echo 'make -f Makefile.sdl2                 build sdl12-compat + gles1vk + build/caanoo-layer'
+	@echo 'make -f Makefile.sdl2 JIT_BACKEND=none interpreter-only build'
+	@echo 'make -f Makefile.sdl2 BUILD_THIRD_PARTY=0 only build caanoo-layer; use installed/runtime libs'
+	@echo 'qmake && make                           build Qt6 embedded frontend (preferred)'
+	@echo 'make -f Makefile.sdl2 qt6               build Qt6 embedded frontend through this file'
+	@echo 'make -f Makefile.sdl2 gles1vk           build/copy gles1vk libEGL/libGLESv1_CM only'
+	@echo 'make -f Makefile.sdl2 sdl12-compat      build/copy sdl12-compat libSDL-1.2 only'
+	@echo 'make -f Makefile.sdl12 PLATFORM=x11   build isolated legacy SDL 1.2 EGLport helper'
+	@echo 'make -f Makefile.sdl12 PLATFORM=gcw0  build isolated GCW0 EGLport helper'
+	@echo 'make -f Makefile.sdl2 run GPE=/path/to/game.gpe run with simplified default CLI'
+	@echo 'make -f Makefile.sdl2 run GPE=/path/game.gpe NETWORK=host enable host socket forwarding'
+	@echo 'make -f Makefile.sdl2 clean / distclean'

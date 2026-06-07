@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=GPH Caanoo/WIZ
+GenericName=Caanoo/WIZ Emulator
+Comment=Run GPH Caanoo and WIZ games
+Exec=caanoo-layer-qt %f
+Icon=gph-caanoo-wiz
+Terminal=false
+Categories=Game;Emulator;
+MimeType=application/x-gp2x-rom;
+Keywords=caanoo;wiz;gph;emulator;gp2x;

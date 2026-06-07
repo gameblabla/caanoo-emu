@@ -1,0 +1,5 @@
+# Separate legacy SDL 1.2-only EGLport build.  The main Makefile intentionally
+# does not build or link native SDL 1.2; it uses sdl12-compat on top of SDL2.
+.PHONY: all clean print-config
+all clean print-config:
+	$(MAKE) -C third_party/eglport -f Makefile.sdl12 $@ $(if $(filter command line,$(origin PLATFORM)),PLATFORM=$(PLATFORM),)
