@@ -198,6 +198,7 @@ public:
 
     Memory &mem() { return g_mem; }
     const RuntimeOptions &options() const { return opt_; }
+    void updateInputMaps(const std::string &keyboard_map, const std::string &gamepad_map);
     std::string hostPathFromArm(uint32_t arm_path) const;
 
     uint32_t exitHostcall() const { return exit_hostcall_; }
@@ -249,6 +250,8 @@ void hostPumpWindowInput(Runtime &rt);
 bool hostPollWindowSdl12Event(Runtime &rt, uint32_t guest_event_addr);
 bool hostUsingLegacyOsWindowGles();
 void resetHostInputState();
+void reloadHostInputMappings(Runtime &rt);
+bool updateActiveInputMaps(const std::string &keyboard_map, const std::string &gamepad_map);
 void requestForceExitFromSignal(int code);
 void requestRuntimeStop(int code);
 void setActiveRuntime(Runtime *rt);
@@ -260,6 +263,8 @@ void pumpHostEvents();
 bool hasHostEventPump();
 
 void registerGlesHostcalls(Runtime &rt);
+void shutdownGlesBackend();
+void resetGlesBackendForNewRun();
 void registerAeabiHostcalls(Runtime &rt);
 void registerCxxAbiHostcalls(Runtime &rt);
 void flushAudioCapture(Runtime &rt);
@@ -269,5 +274,6 @@ void hostAudioPauseMovie(bool paused);
 struct MovieFrameCopy;
 bool moviePlayerCopyFrame(Runtime &rt, MovieFrameCopy &out);
 void moviePlayerShutdownDecoder();
+void shutdownHostMedia();
 
 } // namespace caanoo

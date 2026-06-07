@@ -2,6 +2,7 @@
 
 #include "caanoo_layer_main.h"
 
+#include <QByteArray>
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QFileInfo>
@@ -100,8 +101,10 @@ QStringList EmulatorCore::buildArguments(const LaunchOptions &o) const {
 }
 
 void EmulatorCore::start(const LaunchOptions &options) {
-    if (isRunning()) return;
+    bool expected = false;
+    if (!m_running.compare_exchange_strong(expected, true)) return;
     if (options.gpePath.isEmpty() || !QFileInfo::exists(options.gpePath)) {
+        m_running.store(false);
         emit launchFailed(QStringLiteral("Select a valid .gpe file."));
         return;
     }
@@ -119,7 +122,6 @@ void EmulatorCore::start(const LaunchOptions &options) {
     }
 
     emit statusChanged(QStringLiteral("Starting emulator"));
-    m_running.store(true);
     emit statusChanged(QStringLiteral("Emulator running"));
     emit started();
 
@@ -154,4 +156,11 @@ void EmulatorCore::killNow() {
     if (!isRunning()) return;
     emit statusChanged(QStringLiteral("Force stop requested"));
     caanoo_layer_request_stop(130);
+}
+
+bool EmulatorCore::updateInputMaps(const QString &keyboardMap, const QString &gamepadMap) {
+    if (!isRunning()) return false;
+    const QByteArray keyboardBytes = keyboardMap.trimmed().toLocal8Bit();
+    const QByteArray gamepadBytes = gamepadMap.trimmed().toLocal8Bit();
+    return caanoo_layer_update_input_maps(keyboardBytes.constData(), gamepadBytes.constData());
 }

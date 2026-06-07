@@ -14,7 +14,7 @@ EQ            = =
 
 CC            = gcc
 CXX           = g++
-DEFINES       = -D_GNU_SOURCE -DCAANOO_LAYER_NO_MAIN -DCAANOO_HAVE_SDL2_HEADERS=1 -DCAANOO_LAYER_COMPAT_BUILD_ID=ned-init-regression-v5 -DCAANOO_FIREBIRD_JIT=1 -DCAANOO_FIREBIRD_JIT_BACKEND=\"x86_64\" -DQT_NO_DEBUG -DQT_WIDGETS_LIB -DQT_GUI_LIB -DQT_CORE_LIB
+DEFINES       = -D_GNU_SOURCE -DCAANOO_LAYER_NO_MAIN -DCAANOO_HAVE_SDL2_HEADERS=1 -DCAANOO_LAYER_COMPAT_BUILD_ID=qt6-gallery-icon-priority-v9 -DCAANOO_FIREBIRD_JIT=1 -DCAANOO_FIREBIRD_JIT_BACKEND=\"x86_64\" -DQT_NO_DEBUG -DQT_WIDGETS_LIB -DQT_GUI_LIB -DQT_CORE_LIB
 CFLAGS        = -pipe -O2 -D_REENTRANT -Wall -Wextra -fPIC $(DEFINES)
 CXXFLAGS      = -pipe -O2 -std=gnu++1z -D_REENTRANT -Wall -Wextra -fPIC $(DEFINES)
 INCPATH       = -I. -Isrc/qt -Isrc/layer -Isrc/firebird -Ithird_party/SDL2/include -I/usr/include/qt6 -I/usr/include/qt6/QtWidgets -I/usr/include/qt6/QtGui -I/usr/include/qt6/QtCore -Ibuild/moc/qt -I/usr/lib64/qt6/mkspecs/linux-g++

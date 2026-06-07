@@ -66,7 +66,7 @@ GLES1VK_INPUTS := \
   $(wildcard $(GLES1VK_DIR)/include/EGL/*.h) \
   $(wildcard $(GLES1VK_DIR)/include/GLES/*.h)
 
-COMMON_DEFS := -D_GNU_SOURCE -DCAANOO_HAVE_SDL2_HEADERS=1 -DCAANOO_LAYER_COMPAT_BUILD_ID=propis-story-stdio-v9
+COMMON_DEFS := -D_GNU_SOURCE -DCAANOO_HAVE_SDL2_HEADERS=1 -DCAANOO_LAYER_COMPAT_BUILD_ID=qt6-gallery-icon-priority-v9
 COMMON_INCS := -Isrc/layer -Isrc/firebird -I$(SDL2_HEADERS_DIR)
 WARN := -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
 OPT_RelWithDebInfo := -O2 -g

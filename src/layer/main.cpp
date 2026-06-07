@@ -5,7 +5,7 @@
 #include <vector>
 
 #ifndef CAANOO_LAYER_COMPAT_BUILD_ID
-#define CAANOO_LAYER_COMPAT_BUILD_ID ned-init-regression-v5
+#define CAANOO_LAYER_COMPAT_BUILD_ID qt6-gallery-icon-priority-v9
 #endif
 #ifndef CAANOO_STRINGIFY2
 #define CAANOO_STRINGIFY2(x) #x
@@ -280,12 +280,36 @@ static void installSignalHandlers() {
     std::signal(SIGTERM, [](int){ caanoo::requestRuntimeStop(143); });
 }
 
+static void cleanupLayerRunState() {
+    /* The Qt frontend launches games repeatedly inside one process.  The ARM
+     * memory map, active-runtime pointer and host media/window state therefore
+     * must be treated as per-launch state.  A forced SDL/Qt window close skips
+     * guest-side munmap/eglTerminate paths; reset the host-owned state here so
+     * the next Run cannot collide with stale ELF PT_LOAD mappings. */
+    caanoo::setActiveRuntime(nullptr);
+    caanoo::moviePlayerShutdownDecoder();
+    caanoo::shutdownHostMedia();
+    caanoo::shutdownGlesBackend();
+    caanoo::resetHostInputState();
+    caanoo::g_mem.reset();
+    caanoo::clearForceExitRequest();
+}
+
+struct LayerRunCleanupGuard {
+    ~LayerRunCleanupGuard() { cleanupLayerRunState(); }
+};
+
 void caanoo_layer_request_stop(int code) {
     caanoo::requestRuntimeStop(code);
 }
 
 void caanoo_layer_set_event_pump(void (*fn)(void *), void *userdata) {
     caanoo::setHostEventPump(fn, userdata);
+}
+
+bool caanoo_layer_update_input_maps(const char *keyboard_map, const char *gamepad_map) {
+    return caanoo::updateActiveInputMaps(keyboard_map ? keyboard_map : "",
+                                         gamepad_map ? gamepad_map : "");
 }
 
 static bool elfImports(const ElfLoader &elf, const char *name) {
@@ -379,8 +403,8 @@ static bool resolveDrmInitSuccessPolicy(RuntimeOptions &opt, const ElfLoader &el
 }
 
 int caanoo_layer_main(int argc, char **argv) {
-    caanoo::clearForceExitRequest();
-    caanoo::resetHostInputState();
+    cleanupLayerRunState();
+    LayerRunCleanupGuard cleanup_guard;
     RuntimeOptions opt;
     bool list_imports = false;
     std::string exe;
@@ -525,6 +549,7 @@ int caanoo_layer_main(int argc, char **argv) {
                       << "' (use auto, zero, or one)\n";
             return 2;
         }
+        resetGlesBackendForNewRun();
         Runtime rt(opt);
         caanoo::setActiveRuntime(&rt);
         rt.registerDefaultHostcalls();
@@ -566,14 +591,8 @@ int caanoo_layer_main(int argc, char **argv) {
         rt.boot(elf, exe, args);
         int rc = rt.run(rt.pc());
         flushAudioCapture(rt);
-        moviePlayerShutdownDecoder();
-        caanoo::resetHostInputState();
-        caanoo::setActiveRuntime(nullptr);
         return rc;
     } catch (const std::exception &e) {
-        caanoo::setActiveRuntime(nullptr);
-        moviePlayerShutdownDecoder();
-        caanoo::resetHostInputState();
         std::cerr << "caanoo-layer: " << e.what() << "\n";
         return 1;
     }

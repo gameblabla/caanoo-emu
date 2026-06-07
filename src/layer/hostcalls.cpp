@@ -934,10 +934,17 @@ public:
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_QUIT) {
-                std::cerr << "input: SDL software window close requested exit\n";
-                rt.stop(0);
+                std::cerr << "input: SDL software quit requested runtime exit\n";
+                requestRuntimeStop(0);
                 continue;
             }
+#if defined(CAANOO_HAVE_SDL2_HEADERS)
+            if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_CLOSE) {
+                std::cerr << "input: SDL software window close requested runtime exit\n";
+                requestRuntimeStop(0);
+                continue;
+            }
+#endif
             if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
                 const bool down = ev.type == SDL_KEYDOWN;
                 const int sym = ev.key.keysym.sym;
@@ -952,7 +959,7 @@ public:
                 }
                 if (down && (sym == 'c' || sym == 'C') && (mod & KMOD_CTRL)) {
                     std::cerr << "input: Ctrl+C requested force exit\n";
-                    rt.stop(130);
+                    requestRuntimeStop(130);
                     continue;
                 }
                 hostWindowKeyEvent(rt, sdlToCommonKey(sym), down);
@@ -3090,6 +3097,38 @@ static void parseKeyboardMap(const std::string &spec, Runtime &rt) {
     }
 }
 
+static void parseGamepadMap(const std::string &spec, Runtime &rt) {
+    for (int i = 0; i < (int)g_input.gamepad_map.size(); ++i) g_input.gamepad_map[i] = i < 32 ? i : -1;
+    std::string gamepadMap = trimCopy(spec);
+    if (gamepadMap.rfind("exact:", 0) == 0) {
+        for (int &v : g_input.gamepad_map) v = -1;
+        gamepadMap = gamepadMap.substr(6);
+    } else if (!gamepadMap.empty() && gamepadMap[0] == '+') {
+        gamepadMap = gamepadMap.substr(1);
+    }
+    for (const std::string &raw : splitComma(gamepadMap)) {
+        std::string item = trimCopy(raw);
+        if (item.empty()) continue;
+        size_t eq = item.find('=');
+        if (eq == std::string::npos) {
+            std::cerr << "input: ignoring malformed gamepad map item '" << item << "' (expected HOST=CAANOO)\n";
+            continue;
+        }
+        char *end = nullptr;
+        std::string hostToken = trimCopy(item.substr(0, eq));
+        long host = std::strtol(hostToken.c_str(), &end, 0);
+        int caanoo = caanooButtonFromName(item.substr(eq + 1));
+        if (end && *end == 0 && host >= 0 && host < (long)g_input.gamepad_map.size() && caanoo >= 0 && caanoo < 32) {
+            g_input.gamepad_map[(size_t)host] = caanoo;
+        } else {
+            std::cerr << "input: ignoring invalid gamepad map item '" << item << "'\n";
+        }
+    }
+    if (rt.options().input_trace) {
+        std::cerr << "input: gamepad button map entries=" << g_input.gamepad_map.size() << "\n";
+    }
+}
+
 static void setWindowButton(Runtime &rt, int button, bool pressed, const char *reason) {
     if (button < 0 || button >= (int)g_input.window_buttons.size()) return;
     if (g_input.window_buttons[button] == pressed) return;
@@ -3139,6 +3178,33 @@ void resetHostInputState() {
         if (fd >= 0) close(fd);
     }
     g_input = HostInputState{};
+}
+
+void reloadHostInputMappings(Runtime &rt) {
+    parseKeyboardMap(rt.options().keyboard_map, rt);
+    parseGamepadMap(rt.options().gamepad_map, rt);
+
+    /* A live remap can change the target of a key or gamepad button that is
+     * currently held.  Clear transient host input latches so the next physical
+     * press/release is evaluated against the new table instead of leaving a
+     * stale Caanoo button or axis stuck down.  Terminal/joystick fds and script
+     * schedules are intentionally left intact; this is not a full input-device
+     * reinitialization. */
+    g_input.buttons.fill(false);
+    g_input.axes.fill(0);
+    g_input.keyboard_button_until.fill(0);
+    g_input.keyboard_axes.fill(0);
+    g_input.keyboard_axis_until.fill(0);
+    g_input.window_buttons.fill(false);
+    g_input.window_left = false;
+    g_input.window_right = false;
+    g_input.window_up = false;
+    g_input.window_down = false;
+    g_input.esc_state = 0;
+
+    std::cerr << "input: live control mapping updated (keyboard="
+              << g_input.keyboard_bindings.size() << ", gamepad="
+              << g_input.gamepad_map.size() << ")\n";
 }
 
 static bool parseScriptClockToken(const std::string &tok, uint64_t &value, bool &by_poll) {
@@ -3255,32 +3321,7 @@ static void inputInit(Runtime &rt) {
     if (g_input.initialized) return;
     g_input.initialized = true;
     parseKeyboardMap(rt.options().keyboard_map, rt);
-
-    for (int i = 0; i < (int)g_input.gamepad_map.size(); ++i) g_input.gamepad_map[i] = i < 32 ? i : -1;
-    std::string gamepadMap = trimCopy(rt.options().gamepad_map);
-    if (gamepadMap.rfind("exact:", 0) == 0) {
-        for (int &v : g_input.gamepad_map) v = -1;
-        gamepadMap = gamepadMap.substr(6);
-    } else if (!gamepadMap.empty() && gamepadMap[0] == '+') {
-        gamepadMap = gamepadMap.substr(1);
-    }
-    for (const std::string &raw : splitComma(gamepadMap)) {
-        std::string item = trimCopy(raw);
-        if (item.empty()) continue;
-        size_t eq = item.find('=');
-        if (eq == std::string::npos) {
-            std::cerr << "input: ignoring malformed gamepad map item '" << item << "' (expected HOST=CAANOO)\n";
-            continue;
-        }
-        char *end = nullptr;
-        long host = std::strtol(trimCopy(item.substr(0, eq)).c_str(), &end, 0);
-        int caanoo = caanooButtonFromName(item.substr(eq + 1));
-        if (end && *end == 0 && host >= 0 && host < (long)g_input.gamepad_map.size() && caanoo >= 0 && caanoo < 32) {
-            g_input.gamepad_map[(size_t)host] = caanoo;
-        } else {
-            std::cerr << "input: ignoring invalid gamepad map item '" << item << "'\n";
-        }
-    }
+    parseGamepadMap(rt.options().gamepad_map, rt);
     for (const std::string &spec : rt.options().script_buttons) parseScriptButton(spec, rt);
     for (const std::string &spec : rt.options().script_axes) parseScriptAxis(spec, rt);
     for (const std::string &spec : rt.options().script_touches) parseScriptTouch(spec, rt);
@@ -4367,5 +4408,9 @@ void registerMediaHostcalls(Runtime &rt) {
 
 namespace caanoo {
 void resetHostScratchAllocs() {}
-void shutdownHostMedia() {}
+void shutdownHostMedia() {
+    stopSdl12Audio();
+    g_sw_video.close();
+    g_current_video_format = 0;
+}
 }

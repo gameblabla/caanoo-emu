@@ -60,6 +60,20 @@ void clearForceExitRequest() {
     g_force_exit_code = 130;
 }
 
+void Runtime::updateInputMaps(const std::string &keyboard_map, const std::string &gamepad_map) {
+    opt_.keyboard_map = keyboard_map;
+    opt_.gamepad_map = gamepad_map;
+    reloadHostInputMappings(*this);
+}
+
+bool updateActiveInputMaps(const std::string &keyboard_map, const std::string &gamepad_map) {
+    if (Runtime *rt = g_active_runtime.load(std::memory_order_acquire)) {
+        rt->updateInputMaps(keyboard_map, gamepad_map);
+        return true;
+    }
+    return false;
+}
+
 bool forceExitRequested(int &code) {
     if (!g_force_exit_requested) return false;
     code = (int)g_force_exit_code;

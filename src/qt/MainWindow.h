@@ -6,6 +6,7 @@
 #include "EmulatorCore.h"
 
 class QAction;
+class QCloseEvent;
 class QDockWidget;
 class QLabel;
 class QListView;
@@ -30,6 +31,9 @@ public:
 
 public slots:
     void launchSelected();
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private slots:
     void onPosixSignal();
@@ -76,8 +80,10 @@ private:
     LaunchOptions m_options;   // persistent runtime settings (gpePath set per launch)
     QString m_libraryFolder;
     QString m_pendingGpe;      // single .gpe queued via command line / menu
+    QString m_postRunDuplicateGpe;
     QString m_keyboardMap;
     QString m_gamepadMap;
+    bool m_launchDispatchActive = false;
 };
 
 #endif

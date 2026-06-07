@@ -23,7 +23,7 @@ MOC_DIR = build/moc/qt
 RCC_DIR = build/rcc/qt
 UI_DIR = build/ui/qt
 
-DEFINES += _GNU_SOURCE CAANOO_LAYER_NO_MAIN CAANOO_HAVE_SDL2_HEADERS=1 CAANOO_LAYER_COMPAT_BUILD_ID=ned-init-regression-v5
+DEFINES += _GNU_SOURCE CAANOO_LAYER_NO_MAIN CAANOO_HAVE_SDL2_HEADERS=1 CAANOO_LAYER_COMPAT_BUILD_ID=qt6-gallery-icon-priority-v9
 INCLUDEPATH += src/qt src/layer src/firebird third_party/SDL2/include
 LIBS += -ldl -lm -pthread -lpng
 

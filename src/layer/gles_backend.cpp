@@ -80,6 +80,7 @@ enum {
     SDL_WINDOWEVENT = 0x200u,
     SDL_WINDOWEVENT_RESIZED = 0x05u,
     SDL_WINDOWEVENT_SIZE_CHANGED = 0x06u,
+    SDL_WINDOWEVENT_CLOSE = 0x0Eu,
     SDL_KEYDOWN = 0x300u,
     SDL_KEYUP = 0x301u,
     SDLK_BACKSPACE = 8,
@@ -1781,25 +1782,64 @@ public:
         }
     }
 
-    // Reset only the per-run presentation state, keeping the host window, GL/EGL
-    // context, video subsystem and provider selection alive.  The Qt front end
-    // runs games repeatedly in one process; destroying and recreating the
-    // gles1vk/Vulkan window in-process is unreliable (it can fall back to the
-    // system GLES/SDL_GL path, which fails to display on some drivers).  Reusing
-    // the existing window for every launch avoids that entirely.
-    void softResetForNewRun() {
+    void drainPendingSdlEvents() {
+        if (!SDL_PollEvent) return;
+        SDL_Event ev;
+        for (int i = 0; i < 256 && SDL_PollEvent(&ev); ++i) {
+            /* Drop stale window-close/quit/input events generated while tearing
+             * down the previous SDL2 toplevel.  They belong to the old game
+             * window and must not become a force-exit request for the next run. */
+        }
+    }
+
+    void resetPerRunBookkeeping() {
         os_window_requested_ = false;
         guest_swap_seen_ = false;
         guest_draw_seen_ = false;
         initial_window_commit_done_ = false;
         startup_texture_presented_ = false;
+        logged_gles1vk_movie_composite_ = false;
+
+        /* Texture names are context-local.  A Qt relaunch can destroy the native
+         * EGL/GL context while this wrapper object survives, so cached texture IDs
+         * and upload hashes from the previous run are invalid even if the numeric
+         * IDs are reused by Mesa/gles1vk.  Clear them before every new launch and
+         * before/after every teardown; otherwise glTexImage2D may be skipped for a
+         * brand-new context, producing black output or missing glyph/atlas textures
+         * on the second and later runs. */
+        current_texture_2d_ = 0;
+        last_tex_image_.clear();
+        default_tex_min_filter_ = 0x2600; /* GL_NEAREST */
+        default_tex_mag_filter_ = 0x2600;
+        default_tex_wrap_s_ = 0x812F;     /* GL_CLAMP_TO_EDGE */
+        default_tex_wrap_t_ = 0x812F;
+        movie_tex_ = 0;
+        movie_tex_w_ = 0;
+        movie_tex_h_ = 0;
+        composite_tex_ = 0;
+        composite_tex_w_ = 0;
+        composite_tex_h_ = 0;
         startup_tex_ = 0;
         startup_tex_w_ = 0;
         startup_tex_h_ = 0;
+
+        frame_dump_configured_ = false;
+        frame_dump_prefix_.clear();
+        frame_dump_targets_.clear();
         guest_event_queue_.clear();
         contact_buttons_ = 0;
+        contact_host_x_ = 0;
+        contact_host_y_ = 0;
         last_motion_gx_ = -1;
         last_motion_gy_ = -1;
+    }
+
+    // Reset per-run presentation and texture-tracking state.  The provider
+    // selection and loaded SDL/EGL/GLES libraries remain process-lifetime state;
+    // all context-local GL bookkeeping must be discarded on every relaunch.
+    void softResetForNewRun() {
+        resetPerRunBookkeeping();
+        drainPendingSdlEvents();
     }
 
     // Tear down the per-run window/context.  By default the SDL video subsystem
@@ -1810,15 +1850,7 @@ public:
     // window in a still-live subsystem is reliable.  Pass full=true only when the
     // provider itself is being swapped.
     void terminate(bool full = false) {
-        os_window_requested_ = false;
-        guest_swap_seen_ = false;
-        guest_draw_seen_ = false;
-        initial_window_commit_done_ = false;
-        startup_texture_presented_ = false;
-        startup_tex_ = 0;
-        startup_tex_w_ = 0;
-        startup_tex_h_ = 0;
-        guest_event_queue_.clear();
+        resetPerRunBookkeeping();
         if (manual_egl_active_) {
             if (eglMakeCurrent && host_egl_display_) eglMakeCurrent(host_egl_display_, nullptr, nullptr, nullptr);
             if (eglDestroyContext && host_egl_display_ && host_egl_context_) eglDestroyContext(host_egl_display_, host_egl_context_);
@@ -1838,6 +1870,7 @@ public:
             SDL_DestroyWindow(window_);
             window_ = nullptr;
         }
+        drainPendingSdlEvents();
         window_opengl_ = false;
         window_vulkan_ = false;
         gl_loaded_ = false;
@@ -1974,8 +2007,20 @@ public:
         while (SDL_PollEvent(&ev)) {
             /* During window bootstrap, only pump SDL so Wayland/X11 can create
              * and map the native toplevel. Input remapping is handled by
-             * pumpInput() once the runtime is available.
+             * pumpInput() once the runtime is available.  Do not drop close
+             * requests here: Qt launches the runtime in-process, and a close
+             * event lost during bootstrap leaves the game running headless.
              */
+            if (ev.type == SDL_QUIT) {
+                std::cerr << "input: SDL quit requested during window bootstrap\n";
+                requestRuntimeStop(0);
+            }
+#if defined(CAANOO_HAVE_SDL2_HEADERS)
+            if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_CLOSE) {
+                std::cerr << "input: SDL window close requested during window bootstrap\n";
+                requestRuntimeStop(0);
+            }
+#endif
         }
     }
 
@@ -2001,7 +2046,7 @@ public:
                 }
                 if (down && (sym == 'c' || sym == 'C') && (mod & KMOD_CTRL)) {
                     std::cerr << "input: Ctrl+C requested force exit\n";
-                    rt.stop(130);
+                    requestRuntimeStop(130);
                     continue;
                 }
                 hostWindowKeyEvent(rt, sdlToCommonKey(sym), down);
@@ -2031,6 +2076,12 @@ public:
                 if (buttons) pushGuestMouseMotionEvent(rt, ev.motion.x, ev.motion.y, buttons);
             } else if (ev.type == SDL_WINDOWEVENT) {
 #if defined(CAANOO_HAVE_SDL2_HEADERS)
+                if (ev.window.event == SDL_WINDOWEVENT_CLOSE) {
+                    pushGuestQuitEvent();
+                    std::cerr << "input: SDL GLES window close requested runtime exit\n";
+                    requestRuntimeStop(0);
+                    continue;
+                }
                 if (ev.window.event == SDL_WINDOWEVENT_RESIZED || ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
                     updatePresentConfig();
                     restoreGuestViewport();
@@ -2038,8 +2089,8 @@ public:
 #endif
             } else if (ev.type == SDL_QUIT) {
                 pushGuestQuitEvent();
-                std::cerr << "input: SDL window close requested exit\n";
-                rt.stop(0);
+                std::cerr << "input: SDL quit requested runtime exit\n";
+                requestRuntimeStop(0);
             }
         }
     }

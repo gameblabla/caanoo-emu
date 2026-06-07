@@ -4,11 +4,14 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCloseEvent>
 #include <QDir>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QIcon>
+#include <QImage>
+#include <QImageReader>
 #include <QKeySequence>
 #include <QLabel>
 #include <QListView>
@@ -20,6 +23,9 @@
 #include <QStandardItemModel>
 #include <QStatusBar>
 #include <QTextCursor>
+#include <QTimer>
+
+#include <algorithm>
 #include <QToolBar>
 
 #include <csignal>
@@ -30,6 +36,80 @@ namespace {
 // the only safe place to touch Qt objects.
 int g_signalPipe[2] = {-1, -1};
 constexpr int kGpeRole = Qt::UserRole + 1;
+
+QSize imageSize(const QString &path) {
+    QImageReader reader(path);
+    QSize size = reader.size();
+    if (size.isValid()) return size;
+
+    // Some Qt image plugins do not report dimensions without decoding.  Fall
+    // back to a decode only for launcher-thumbnail probing; the images in a
+    // game directory are small enough that this is acceptable during scanning.
+    const QImage image = reader.read();
+    return image.size();
+}
+
+int galleryIconPriority(const QString &path, const QString &gpeBase) {
+    const QFileInfo info(path);
+    const QString stem = info.completeBaseName().toLower();
+    const QString base = gpeBase.toLower();
+    const QSize size = imageSize(path);
+
+    const bool exact32 = (size.width() == 32 && size.height() == 32);
+    const bool smallIcon = size.isValid() && size.width() > 0 && size.height() > 0 &&
+                           size.width() <= 32 && size.height() <= 32;
+    const bool loadingLike = stem.contains(QStringLiteral("loading")) ||
+                             stem.contains(QStringLiteral("splash"));
+    const bool iconNamed = stem.contains(QStringLiteral("icon")) ||
+                           stem.endsWith(QStringLiteral("_s")) ||
+                           stem.endsWith(QStringLiteral("-s")) ||
+                           stem.endsWith(QStringLiteral("_small")) ||
+                           stem.endsWith(QStringLiteral("-small"));
+
+    // Highest priority: true launcher-icon-sized artwork next to the .gpe.
+    // Rhythmos ships a small PNG icon beside much larger loading/title PNGs; the
+    // previous alphabetical fallback picked Loading.png before rhythmos_s.png.
+    if (exact32 && stem == base) return 0;
+    if (exact32 && iconNamed) return 1;
+    if (exact32) return 2;
+    if (smallIcon && stem == base) return 3;
+    if (smallIcon && iconNamed) return 4;
+    if (smallIcon) return 5;
+
+    // Compatibility fallback: keep accepting basename.png and other PNGs, but do
+    // not let loading/splash art beat more icon-like candidates.
+    if (stem == base) return 20;
+    if (iconNamed) return 30;
+    if (loadingLike) return 90;
+    return 50;
+}
+
+QString chooseGalleryIcon(const QDir &gameDir, const QString &gpeBase) {
+    const QStringList filters = {
+        QStringLiteral("*.png"), QStringLiteral("*.PNG"),
+        QStringLiteral("*.jpg"), QStringLiteral("*.JPG"),
+        QStringLiteral("*.jpeg"), QStringLiteral("*.JPEG"),
+        QStringLiteral("*.bmp"), QStringLiteral("*.BMP")
+    };
+    const QStringList images = gameDir.entryList(filters, QDir::Files, QDir::Name | QDir::IgnoreCase);
+    if (images.isEmpty()) return QString();
+
+    QString best;
+    int bestPriority = 1000000;
+    QString bestKey;
+    for (const QString &name : images) {
+        const QString path = gameDir.filePath(name);
+        const int priority = galleryIconPriority(path, gpeBase);
+        const QString key = name.toLower();
+        if (best.isEmpty() || priority < bestPriority ||
+            (priority == bestPriority && key < bestKey)) {
+            best = path;
+            bestPriority = priority;
+            bestKey = key;
+        }
+    }
+    return best;
+}
 }
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
@@ -52,6 +132,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     if (!m_libraryFolder.isEmpty() && QFileInfo::exists(m_libraryFolder))
         loadLibrary(m_libraryFolder);
     updateActions();
+}
+
+void MainWindow::closeEvent(QCloseEvent *event) {
+    if (m_core.isRunning()) {
+        appendOutput(QStringLiteral("Qt frontend window closed; force-stopping the running game.\n"));
+        m_core.killNow();
+    }
+    QMainWindow::closeEvent(event);
 }
 
 // ---- POSIX signal handling -------------------------------------------------
@@ -194,13 +282,7 @@ void MainWindow::loadLibrary(const QString &folder) {
         const QString gpePath = gdir.filePath(gpes.first());
         const QString base = QFileInfo(gpes.first()).completeBaseName();
 
-        QString iconPath;
-        if (gdir.exists(base + QStringLiteral(".png"))) {
-            iconPath = gdir.filePath(base + QStringLiteral(".png"));
-        } else {
-            const QStringList pngs = gdir.entryList(QStringList() << QStringLiteral("*.png"), QDir::Files, QDir::Name);
-            if (!pngs.isEmpty()) iconPath = gdir.filePath(pngs.first());
-        }
+        const QString iconPath = chooseGalleryIcon(gdir, base);
 
         QStandardItem *item = new QStandardItem();
         item->setText(sub);
@@ -248,12 +330,31 @@ void MainWindow::launchSelected() {
 }
 
 void MainWindow::launchGpe(const QString &gpePath) {
-    if (m_core.isRunning()) return;
+    const QString canonicalGpe = QFileInfo(gpePath).absoluteFilePath();
+    if (m_core.isRunning() || m_launchDispatchActive) return;
+    if (!m_postRunDuplicateGpe.isEmpty() && m_postRunDuplicateGpe == canonicalGpe) {
+        appendOutput(QStringLiteral("Ignoring duplicate launch event for %1\n").arg(canonicalGpe));
+        return;
+    }
+
+    m_launchDispatchActive = true;
     m_options.keyboardMap = m_keyboardMap;
     m_options.gamepadMap = m_gamepadMap;
-    m_options.gpePath = gpePath;
-    appendOutput(QStringLiteral("Starting %1\n").arg(gpePath));
+    m_options.gpePath = canonicalGpe;
+    appendOutput(QStringLiteral("Starting %1\n").arg(canonicalGpe));
     m_core.start(m_options);
+    m_launchDispatchActive = false;
+
+    /* QListView can emit both activated() and doubleClicked() for a single mouse
+     * double-click, and F5/key auto-repeat can queue another Run while the runtime
+     * pumps Qt events.  Because caanoo_layer_main() is synchronous, such queued
+     * launch events may be delivered immediately after the game exits and look like
+     * the title restarted itself.  Suppress only same-title post-run duplicates for
+     * a short event-loop turn; a deliberate later Run still works normally. */
+    m_postRunDuplicateGpe = canonicalGpe;
+    QTimer::singleShot(750, this, [this, canonicalGpe]() {
+        if (m_postRunDuplicateGpe == canonicalGpe) m_postRunDuplicateGpe.clear();
+    });
 }
 
 void MainWindow::stopEmulator() {
@@ -291,7 +392,17 @@ void MainWindow::configureControls() {
     m_keyboardMap = dlg.keyboardMap();
     m_gamepadMap = dlg.gamepadMap();
     saveControlSettings();
-    statusBar()->showMessage(QStringLiteral("Control mapping saved"), 3000);
+    if (m_core.isRunning()) {
+        if (m_core.updateInputMaps(m_keyboardMap, m_gamepadMap)) {
+            appendOutput(QStringLiteral("Control mapping applied to the running game.\n"));
+            statusBar()->showMessage(QStringLiteral("Control mapping applied to running game"), 3000);
+        } else {
+            appendOutput(QStringLiteral("Control mapping saved, but no active runtime accepted the live update.\n"));
+            statusBar()->showMessage(QStringLiteral("Control mapping saved for next launch"), 3000);
+        }
+    } else {
+        statusBar()->showMessage(QStringLiteral("Control mapping saved"), 3000);
+    }
 }
 
 void MainWindow::toggleLog(bool visible) {

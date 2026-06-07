@@ -43,6 +43,7 @@ public slots:
     void start(const LaunchOptions &options);
     void stop();
     void killNow();
+    bool updateInputMaps(const QString &keyboardMap, const QString &gamepadMap);
 
 signals:
     void outputReady(const QString &text);
